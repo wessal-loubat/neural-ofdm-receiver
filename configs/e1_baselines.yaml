@@ -1,0 +1,20 @@
+# E1 (baselines only): BER/BLER vs Eb/N0, CDL-C, 0 m/s, SIMO 1x2, 16-QAM
+name: e1_baselines
+seed: 42
+methods: [perfect-csi, lmmse, ls]
+
+link:
+  cdl_model: C
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+
+eval:
+  ebno_db_min: -4
+  ebno_db_max: 10
+  ebno_db_step: 1
+  batch_size: 128
+  num_target_block_errors: 100   # stop a point after 100 block errors...
+  max_mc_iter: 1000              # ...or after 1000 batches
+  target_bler: 1.0e-4            # skip remaining points once BLER < 1e-4

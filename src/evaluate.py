@@ -1,0 +1,98 @@
+"""Monte-Carlo BER/BLER evaluation. Saves raw results to results/<name>.csv.
+
+Usage:
+    python -m src.evaluate --config configs/e1_baselines.yaml [--quick]
+"""
+import argparse
+import csv
+import os
+import time
+
+import numpy as np
+import torch
+import yaml
+import sionna.phy
+from sionna.phy.utils import sim_ber
+
+from src.system import LinkSetup, E2ESystem, estimate_covariances
+
+
+def load_or_estimate_cov(setup, cache_dir="results/cov"):
+    """Covariances depend on channel model, speed and antennas: cache per setting."""
+    c = setup.cfg
+    path = os.path.join(cache_dir, f"cov_cdl{c['cdl_model']}_{c['speed']:g}mps_"
+                                   f"{c['num_rx_ant']}rx.npz")
+    if os.path.exists(path):
+        d = np.load(path)
+        return d["r_f"], d["r_t"], d["r_s"]
+    print("Estimating channel covariance matrices (one-off)...")
+    r_f, r_t, r_s = estimate_covariances(setup)
+    os.makedirs(cache_dir, exist_ok=True)
+    np.savez(path, r_f=r_f, r_t=r_t, r_s=r_s)
+    return r_f, r_t, r_s
+
+
+def sanity_check(ebno, results):
+    """Expected ordering: perfect CSI <= LMMSE <= LS (BLER), up to MC noise."""
+    order = [m for m in ("perfect-csi", "lmmse", "ls") if m in results]
+    ok = True
+    for better, worse in zip(order[:-1], order[1:]):
+        b, w = results[better]["bler"], results[worse]["bler"]
+        region = (w > 1e-3) & (w < 0.9)          # informative region only
+        bad = region & (b > 1.1 * w)              # 10 % tolerance for MC noise
+        if bad.any():
+            ok = False
+            print(f"[WARNING] {better} worse than {worse} at Eb/N0 = {ebno[bad]} dB")
+    print("[SANITY] ordering OK" if ok else "[SANITY] ordering violated -> debug")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--config", required=True)
+    p.add_argument("--quick", action="store_true",
+                   help="few Monte-Carlo iterations (smoke test)")
+    args = p.parse_args()
+
+    with open(args.config) as f:
+        cfg = yaml.safe_load(f)
+    seed = cfg.get("seed", 42)
+    sionna.phy.config.seed = seed
+    torch.manual_seed(seed)
+    print(f"Device: {sionna.phy.config.device}")
+
+    setup = LinkSetup(**cfg["link"])
+    ev = cfg["eval"]
+    ebno = np.arange(ev["ebno_db_min"], ev["ebno_db_max"] + 1e-9, ev["ebno_db_step"])
+    ebno_t = torch.tensor(ebno, dtype=torch.float32, device=sionna.phy.config.device)
+    max_mc_iter = 5 if args.quick else ev["max_mc_iter"]
+    extra = {"target_bler": ev["target_bler"]} if "target_bler" in ev else {}
+    print(f"n = {setup.n} coded bits, k = {setup.k} info bits per slot")
+
+    cov = load_or_estimate_cov(setup) if "lmmse" in cfg["methods"] else None
+
+    results = {}
+    for method in cfg["methods"]:
+        print(f"\n=== {method} ===")
+        model = E2ESystem(setup, method, cov)
+        t0 = time.time()
+        ber, bler = sim_ber(model, ebno_t,
+                            batch_size=ev["batch_size"],
+                            num_target_block_errors=ev["num_target_block_errors"],
+                            max_mc_iter=max_mc_iter, verbose=True, **extra)
+        results[method] = {"ber": ber.cpu().numpy(), "bler": bler.cpu().numpy()}
+        print(f"{method}: {time.time() - t0:.0f} s")
+
+    os.makedirs("results", exist_ok=True)
+    out = os.path.join("results", cfg["name"] + ("_quick" if args.quick else "") + ".csv")
+    with open(out, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["method", "ebno_db", "ber", "bler"])
+        for m, r in results.items():
+            for e, b, bl in zip(ebno, r["ber"], r["bler"]):
+                w.writerow([m, f"{e:.2f}", f"{b:.6e}", f"{bl:.6e}"])
+    print(f"\nSaved {out}")
+    sanity_check(ebno, results)
+
+
+if __name__ == "__main__":
+    main()
