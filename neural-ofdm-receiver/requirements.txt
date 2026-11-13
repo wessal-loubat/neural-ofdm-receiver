@@ -1,5 +1,0 @@
-sionna-no-rt
-torch>=2.9
-numpy
-matplotlib
-pyyaml
