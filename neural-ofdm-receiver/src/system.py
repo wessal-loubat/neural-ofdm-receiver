@@ -1,0 +1,179 @@
+"""Link-level OFDM system: transmitter, 3GPP channel and baseline receivers.
+
+Baselines implemented here:
+    - "perfect-csi": receiver knows the true channel (upper bound)
+    - "lmmse":       LMMSE channel estimation (uses channel covariance statistics)
+    - "ls":          LS estimation at pilots + linear interpolation
+All baselines use LMMSE equalization + APP demapping + 5G LDPC decoding.
+"""
+import numpy as np
+import torch
+import sionna.phy
+from sionna.phy import Block
+from sionna.phy.channel.tr38901 import Antenna, AntennaArray, CDL
+from sionna.phy.channel import OFDMChannel, GenerateOFDMChannel
+from sionna.phy.mimo import StreamManagement
+from sionna.phy.ofdm import (ResourceGrid, ResourceGridMapper, LSChannelEstimator,
+                             LMMSEChannelEstimator, LMMSEEqualizer,
+                             RemoveNulledSubcarriers)
+from sionna.phy.utils import ebnodb2no, expand_to_rank
+from sionna.phy.fec.ldpc import LDPC5GEncoder, LDPC5GDecoder
+from sionna.phy.mapping import Mapper, Demapper, BinarySource
+
+DEFAULTS = {
+    # Channel
+    "carrier_frequency": 3.5e9,      # Hz
+    "delay_spread": 100e-9,          # s
+    "cdl_model": "C",
+    "speed": 0.0,                    # m/s (UT speed -> Doppler)
+    # OFDM grid (one 5G NR slot)
+    "subcarrier_spacing": 30e3,      # Hz
+    "fft_size": 76,                  # subcarriers
+    "num_ofdm_symbols": 14,
+    "pilot_ofdm_symbol_indices": [2, 11],
+    # Antennas: 1 UT antenna -> num_rx_ant BS antennas (SIMO)
+    "num_rx_ant": 2,
+    # Modulation and coding
+    "num_bits_per_symbol": 4,        # 16-QAM
+    "coderate": 0.5,
+}
+
+BASELINES = ("perfect-csi", "lmmse", "ls")
+
+
+class LinkSetup:
+    """Shared, non-trainable configuration: resource grid, antennas, channel model."""
+
+    def __init__(self, **overrides):
+        unknown = set(overrides) - set(DEFAULTS)
+        if unknown:
+            raise ValueError(f"Unknown link parameters: {unknown}")
+        self.cfg = c = {**DEFAULTS, **overrides}
+        fc = c["carrier_frequency"]
+
+        self.rg = ResourceGrid(num_ofdm_symbols=c["num_ofdm_symbols"],
+                               fft_size=c["fft_size"],
+                               subcarrier_spacing=c["subcarrier_spacing"],
+                               num_tx=1,
+                               num_streams_per_tx=1,
+                               cyclic_prefix_length=0,   # frequency-domain simulation
+                               pilot_pattern="kronecker",
+                               pilot_ofdm_symbol_indices=c["pilot_ofdm_symbol_indices"])
+        # One transmitter (UT) served by one receiver (BS), one stream
+        self.sm = StreamManagement(np.array([[1]]), 1)
+
+        # Codeword length n = number of coded bits fitting in the data REs of one slot
+        self.n = int(self.rg.num_data_symbols * c["num_bits_per_symbol"])
+        self.k = int(self.n * c["coderate"])
+
+        ut_antenna = Antenna(polarization="single", polarization_type="V",
+                             antenna_pattern="38.901", carrier_frequency=fc)
+        if c["num_rx_ant"] == 2:    # one dual-polarized element = 2 antenna ports
+            pol, pol_type = "dual", "VH"
+        elif c["num_rx_ant"] == 1:
+            pol, pol_type = "single", "V"
+        else:
+            raise ValueError("num_rx_ant must be 1 or 2")
+        bs_array = AntennaArray(num_rows=1, num_cols=1, polarization=pol,
+                                polarization_type=pol_type, antenna_pattern="38.901",
+                                carrier_frequency=fc)
+
+        self.channel_model = CDL(c["cdl_model"], c["delay_spread"], fc,
+                                 ut_antenna, bs_array, "uplink", min_speed=c["speed"])
+
+
+@torch.no_grad()
+def estimate_covariances(setup, num_it=50, batch_size=256):
+    """Empirical frequency / time / space covariance matrices of the channel.
+
+    These second-order statistics are what the LMMSE estimator needs as prior.
+    Returns numpy arrays (R_f [F,F], R_t [T,T], R_s [A,A]).
+    """
+    gen = GenerateOFDMChannel(setup.channel_model, setup.rg, normalize_channel=True)
+    dev = sionna.phy.config.device
+    T, F, A = (setup.cfg["num_ofdm_symbols"], setup.cfg["fft_size"],
+               setup.cfg["num_rx_ant"])
+    r_f = torch.zeros(F, F, dtype=torch.complex64, device=dev)
+    r_t = torch.zeros(T, T, dtype=torch.complex64, device=dev)
+    r_s = torch.zeros(A, A, dtype=torch.complex64, device=dev)
+    for _ in range(num_it):
+        # [B, num_rx, num_rx_ant, num_tx, num_tx_ant, T, F] -> [B, A, T, F]
+        h = gen(batch_size)[:, 0, :, 0, 0]
+        hf = h.permute(0, 1, 3, 2)                  # [B, A, F, T]
+        r_f += (hf @ hf.mH).mean(dim=(0, 1)) / T
+        r_t += (h @ h.mH).mean(dim=(0, 1)) / F
+        hs = h.permute(0, 2, 1, 3)                  # [B, T, A, F]
+        r_s += (hs @ hs.mH).mean(dim=(0, 1)) / F
+    return [(m / num_it).cpu().numpy() for m in (r_f, r_t, r_s)]
+
+
+class E2ESystem(Block):
+    """End-to-end link: bits -> LDPC -> QAM -> OFDM grid -> CDL -> receiver -> bits.
+
+    method: one of BASELINES. `cov` = (R_f, R_t, R_s) is required for "lmmse".
+    forward(batch_size, ebno_db) returns (b, b_hat) for BER/BLER computation.
+    """
+
+    def __init__(self, setup, method, cov=None):
+        super().__init__()
+        if method not in BASELINES:
+            raise ValueError(f"method must be one of {BASELINES}")
+        c = setup.cfg
+        self.method = method
+        self.k = setup.k
+        self.num_bits_per_symbol = c["num_bits_per_symbol"]
+        self.coderate = c["coderate"]
+
+        # Transmitter
+        self.source = BinarySource()
+        self.encoder = LDPC5GEncoder(setup.k, setup.n)
+        self.mapper = Mapper("qam", self.num_bits_per_symbol)
+        self.rg_mapper = ResourceGridMapper(setup.rg)
+
+        # Channel: new CDL realization at every call, frequency domain
+        self.channel = OFDMChannel(setup.channel_model, setup.rg,
+                                   normalize_channel=True, return_channel=True)
+
+        # Receiver
+        if method == "perfect-csi":
+            self.remove_nulled = RemoveNulledSubcarriers(setup.rg)
+        elif method == "ls":
+            self.estimator = LSChannelEstimator(setup.rg, interpolation_type="lin")
+        else:  # lmmse
+            if cov is None:
+                raise ValueError("LMMSE estimation needs covariance matrices")
+            dev = sionna.phy.config.device
+            r_f, r_t, r_s = (torch.as_tensor(m, dtype=torch.complex64, device=dev)
+                             for m in cov)
+            self.estimator = LMMSEChannelEstimator(setup.rg, r_t, r_f, r_s,
+                                                   order="t-f-s")
+        self.equalizer = LMMSEEqualizer(setup.rg, setup.sm)
+        self.demapper = Demapper("app", "qam", self.num_bits_per_symbol)
+        self.decoder = LDPC5GDecoder(self.encoder, hard_out=True)
+
+    def forward(self, batch_size, ebno_db):
+        if not torch.is_tensor(ebno_db):
+            ebno_db = torch.tensor(ebno_db, dtype=torch.float32,
+                                   device=sionna.phy.config.device)
+        ebno_db = ebno_db.expand(batch_size)
+        no = ebnodb2no(ebno_db, self.num_bits_per_symbol, self.coderate)
+
+        # Transmitter
+        b = self.source([batch_size, 1, 1, self.k])
+        c = self.encoder(b)
+        x_rg = self.rg_mapper(self.mapper(c))
+
+        # Channel (+ AWGN)
+        y, h = self.channel(x_rg, expand_to_rank(no, x_rg.ndim))
+
+        # Channel estimation
+        if self.method == "perfect-csi":
+            h_hat, err_var = self.remove_nulled(h), 0.0
+        else:
+            h_hat, err_var = self.estimator(y, no)
+
+        # Equalization -> soft demapping (LLRs) -> decoding
+        x_hat, no_eff = self.equalizer(y, h_hat, err_var, no)
+        llr = self.demapper(x_hat, expand_to_rank(no_eff, x_hat.ndim))
+        b_hat = self.decoder(llr)
+        return b, b_hat
