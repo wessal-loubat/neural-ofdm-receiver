@@ -11,9 +11,9 @@ link:
   coderate: 0.5
 
 eval:
-  ebno_db_min: -4
-  ebno_db_max: 10
-  ebno_db_step: 1
+  ebno_db_min: -2
+  ebno_db_max: 6
+  ebno_db_step: 0.25
   batch_size: 128
   num_target_block_errors: 100   # stop a point after 100 block errors...
   max_mc_iter: 1000              # ...or after 1000 batches
