@@ -59,19 +59,39 @@ EXPECTED_ORDER = [("perfect-csi", "lmmse"), ("lmmse", "ls"),
                   ("perfect-csi", "neural-rx"), ("neural-rx", "ls")]
 
 
+def load_results_csv(path, ebno):
+    """Reads a results CSV; keeps the methods whose Eb/N0 grid matches `ebno`."""
+    rows = {}
+    with open(path) as f:
+        for r in csv.DictReader(f):
+            rows.setdefault(r["method"], []).append(r)
+    out = {}
+    for m, rs in rows.items():
+        grid = np.array([float(r["ebno_db"]) for r in rs])
+        if grid.shape == ebno.shape and np.allclose(grid, ebno):
+            out[m] = {"ber": np.array([float(r["ber"]) for r in rs]),
+                      "bler": np.array([float(r["bler"]) for r in rs])}
+    return out
+
+
 def sanity_check(ebno, results):
-    """BLER ordering check: e.g. perfect CSI <= LMMSE <= LS."""
-    ok = True
+    """BLER ordering check: e.g. perfect CSI <= LMMSE <= LS.
+    Returns the number of method pairs actually compared."""
+    ok, compared = True, 0
     for better, worse in EXPECTED_ORDER:
         if better not in results or worse not in results:
             continue
+        compared += 1
         b, w = results[better]["bler"], results[worse]["bler"]
         region = (w > 1e-3) & (w < 0.9)          # informative region only
         bad = region & (b > 1.1 * w)              # 10 % tolerance for MC noise
         if bad.any():
             ok = False
             print(f"[WARNING] {better} worse than {worse} at Eb/N0 = {ebno[bad]} dB")
-    print("[SANITY] ordering OK" if ok else "[SANITY] ordering violated -> debug")
+    if compared:
+        print(f"[SANITY] {compared} pair(s) compared: "
+              + ("ordering OK" if ok else "ordering violated -> debug"))
+    return compared
 
 
 def main():
@@ -122,7 +142,15 @@ def main():
             for e, b, bl in zip(ebno, r["ber"], r["bler"]):
                 w.writerow([m, f"{e:.2f}", f"{b:.6e}", f"{bl:.6e}"])
     print(f"\nSaved {out}")
-    sanity_check(ebno, results)
+
+    # Reference curves (e.g. baselines simulated earlier on the same Eb/N0 grid)
+    checked = dict(results)
+    for path in cfg.get("reference_csv", []):
+        for m, r in load_results_csv(path, ebno).items():
+            checked.setdefault(m, r)
+    compared = sanity_check(ebno, checked)
+    if compared == 0:
+        print("[SANITY] nothing to compare: add methods or a reference_csv")
 
 
 if __name__ == "__main__":

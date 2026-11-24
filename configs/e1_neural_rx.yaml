@@ -2,7 +2,8 @@
 # CDL-C, 0 m/s, SIMO 1x2, 16-QAM -- same link as e1_baselines.yaml
 name: e1_neural_rx
 seed: 42
-methods: [neural-rx]             # baselines are taken from e1_baselines.csv
+methods: [neural-rx]
+reference_csv: [results/e1_baselines.csv]   # baselines for the sanity check
 
 link:
   cdl_model: C
@@ -13,15 +14,17 @@ link:
 
 neural_rx:
   model:
-    num_channels: 64             # same size as the neural estimator (fair E4 comparison)
+    num_channels: 128            # v1 with 64 channels / 8000 it showed an error floor
     num_blocks: 4
   weights: results/models/neural_rx_cdlC_0mps.pt
 
 train:
   target: neural-rx
-  num_iterations: 8000
+  num_iterations: 15000
   batch_size: 128
   lr: 1.0e-3
+  lr_schedule: cosine            # 1e-3 -> 1e-5
+  ckpt_every: 500
   ebno_db_min: -2                # BLER waterfall region of the baselines
   ebno_db_max: 8
 

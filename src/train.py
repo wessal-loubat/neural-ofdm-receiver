@@ -5,8 +5,11 @@
 
 Usage:
     python -m src.train --config configs/e1_neural_est.yaml
-    python -m src.train --config configs/e1_neural_rx.yaml
+    python -m src.train --config configs/e1_neural_rx.yaml [--ckpt PATH]
 Saves the weights (path in the config) and a training log CSV in results/.
+--ckpt: checkpoint file saved every `train.ckpt_every` iterations; if it exists,
+training resumes from it (useful when a Colab session drops). Put it on
+Google Drive so it survives the end of the session.
 """
 import argparse
 import csv
@@ -81,6 +84,7 @@ def build_model(cfg, setup, target):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
+    p.add_argument("--ckpt", default=None, help="checkpoint file (resume if exists)")
     args = p.parse_args()
     with open(args.config) as f:
         cfg = yaml.safe_load(f)
@@ -98,12 +102,26 @@ def main():
     model = model.to(dev)
     rg_demapper = ResourceGridDemapper(setup.rg, setup.sm)
     opt = torch.optim.Adam(model.parameters(), lr=tr["lr"])
+    num_it = tr["num_iterations"]
+    # Cosine decay of the learning rate: large steps first, fine-tuning at the end
+    sched = (torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=num_it,
+                                                        eta_min=0.01 * tr["lr"])
+             if tr.get("lr_schedule") == "cosine" else None)
     print(f"Device: {dev} | target {target} | "
           f"{count_parameters(model):,} trainable parameters")
 
-    log = []
+    log, start = [], 1
+    if args.ckpt and os.path.exists(args.ckpt):
+        ck = torch.load(args.ckpt, map_location=dev, weights_only=False)
+        model.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["opt"])
+        if sched is not None and ck.get("sched") is not None:
+            sched.load_state_dict(ck["sched"])
+        log, start = ck["log"], ck["it"] + 1
+        print(f"Resumed from {args.ckpt} at iteration {start}")
+
     t0 = time.time()
-    for it in range(1, tr["num_iterations"] + 1):
+    for it in range(start, num_it + 1):
         # A different Eb/N0 for every example -> one model for all SNRs
         ebno_db = torch.empty(tr["batch_size"], device=dev).uniform_(
             tr["ebno_db_min"], tr["ebno_db_max"])
@@ -122,17 +140,27 @@ def main():
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # avoids loss spikes
         opt.step()
+        if sched is not None:
+            sched.step()
 
-        if it % 100 == 0 or it == 1:
+        if it % 100 == 0 or it == start:
+            elapsed = time.time() - t0
+            eta = elapsed / (it - start + 1) * (num_it - it) / 60
             if target == "neural-est":
                 ref = mse(d["h_ls"], d["h"]).item()
                 print(f"it {it:5d} | MSE neural {loss.item():.4e} | MSE LS {ref:.4e} "
-                      f"| {time.time() - t0:.0f} s")
+                      f"| {elapsed:.0f} s | ETA {eta:.0f} min")
             else:
                 ref = 1.0 - loss.item() / torch.log(torch.tensor(2.0)).item()
                 print(f"it {it:5d} | BCE {loss.item():.4f} | "
-                      f"rate ~ {ref:.3f} bit/bit | {time.time() - t0:.0f} s")
+                      f"rate ~ {ref:.3f} bit/bit | {elapsed:.0f} s | ETA {eta:.0f} min")
             log.append([it, loss.item(), ref])
+
+        if args.ckpt and it % tr.get("ckpt_every", 500) == 0:
+            os.makedirs(os.path.dirname(args.ckpt) or ".", exist_ok=True)
+            torch.save({"model": model.state_dict(), "opt": opt.state_dict(),
+                        "sched": sched.state_dict() if sched else None,
+                        "it": it, "log": log}, args.ckpt)
 
     weights = sec["weights"]
     os.makedirs(os.path.dirname(weights), exist_ok=True)
