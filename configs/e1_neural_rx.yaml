@@ -14,13 +14,13 @@ link:
 
 neural_rx:
   model:
-    num_channels: 128            # v1 with 64 channels / 8000 it showed an error floor
+    num_channels: 64             # 128 was ~17x slower on a T4 (8 h): not affordable.
     num_blocks: 4
   weights: results/models/neural_rx_cdlC_0mps.pt
 
 train:
   target: neural-rx
-  num_iterations: 15000
+  num_iterations: 20000          # v1 (8000 it) was under-trained.
   batch_size: 128
   lr: 1.0e-3
   lr_schedule: cosine            # 1e-3 -> 1e-5
