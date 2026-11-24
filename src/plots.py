@@ -1,8 +1,9 @@
 """Plot BER/BLER curves from a results CSV (never re-simulates).
 
 Usage:
-    python -m src.plots --csv results/e1_baselines.csv --metric bler \
+    python -m src.plots --csv results/e1_baselines.csv [more.csv ...] --metric bler \
         --out figures/e1_baselines_bler
+With several CSVs, a method present in more than one file is taken from the first.
 """
 import argparse
 import csv
@@ -24,14 +25,19 @@ STYLE = {
 }
 
 
-def plot_curves(csv_path, metric, out_stem, title=None):
+def plot_curves(csv_paths, metric, out_stem, title=None):
+    if isinstance(csv_paths, str):
+        csv_paths = [csv_paths]
     data = defaultdict(lambda: ([], []))
-    with open(csv_path) as f:
-        for row in csv.DictReader(f):
-            v = float(row[metric])
-            if v > 0:  # zero = no error observed, cannot be shown on log scale
-                data[row["method"]][0].append(float(row["ebno_db"]))
-                data[row["method"]][1].append(v)
+    for path in csv_paths:
+        seen_before = set(data)
+        with open(path) as f:
+            for row in csv.DictReader(f):
+                v = float(row[metric])
+                # zero = no error observed, cannot be shown on a log scale
+                if v > 0 and row["method"] not in seen_before:
+                    data[row["method"]][0].append(float(row["ebno_db"]))
+                    data[row["method"]][1].append(v)
 
     fig, ax = plt.subplots(figsize=(5, 3.8))
     for m in STYLE:            # fixed order, independent of CSV order
@@ -54,7 +60,7 @@ def plot_curves(csv_path, metric, out_stem, title=None):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--csv", required=True)
+    p.add_argument("--csv", required=True, nargs="+")
     p.add_argument("--metric", choices=["ber", "bler"], default="bler")
     p.add_argument("--out", required=True)
     p.add_argument("--title", default=None)

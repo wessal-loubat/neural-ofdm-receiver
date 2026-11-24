@@ -15,6 +15,7 @@ import sionna.phy
 from sionna.phy.utils import sim_ber
 
 from src.system import LinkSetup, E2ESystem, estimate_covariances
+from src.models import NeuralChannelEstimator
 
 
 def load_or_estimate_cov(setup, cache_dir="results/cov"):
@@ -32,11 +33,26 @@ def load_or_estimate_cov(setup, cache_dir="results/cov"):
     return r_f, r_t, r_s
 
 
+def load_neural_est(cfg, setup):
+    """Rebuild the trained CNN channel estimator from the weights file."""
+    dev = sionna.phy.config.device
+    ne = cfg["neural_est"]
+    model = NeuralChannelEstimator(num_rx_ant=setup.cfg["num_rx_ant"], **ne["model"])
+    model.load_state_dict(torch.load(ne["weights"], map_location=dev))
+    return model.to(dev).eval()
+
+
+# (better, worse) pairs that must hold, up to Monte-Carlo noise
+EXPECTED_ORDER = [("perfect-csi", "lmmse"), ("lmmse", "ls"),
+                  ("perfect-csi", "neural-est"), ("neural-est", "ls")]
+
+
 def sanity_check(ebno, results):
-    """Expected ordering: perfect CSI <= LMMSE <= LS (BLER), up to MC noise."""
-    order = [m for m in ("perfect-csi", "lmmse", "ls") if m in results]
+    """BLER ordering check: e.g. perfect CSI <= LMMSE <= LS."""
     ok = True
-    for better, worse in zip(order[:-1], order[1:]):
+    for better, worse in EXPECTED_ORDER:
+        if better not in results or worse not in results:
+            continue
         b, w = results[better]["bler"], results[worse]["bler"]
         region = (w > 1e-3) & (w < 0.9)          # informative region only
         bad = region & (b > 1.1 * w)              # 10 % tolerance for MC noise
@@ -69,16 +85,18 @@ def main():
     print(f"n = {setup.n} coded bits, k = {setup.k} info bits per slot")
 
     cov = load_or_estimate_cov(setup) if "lmmse" in cfg["methods"] else None
+    neural_est = load_neural_est(cfg, setup) if "neural-est" in cfg["methods"] else None
 
     results = {}
     for method in cfg["methods"]:
         print(f"\n=== {method} ===")
-        model = E2ESystem(setup, method, cov)
+        model = E2ESystem(setup, method, cov, neural_est)
         t0 = time.time()
-        ber, bler = sim_ber(model, ebno_t,
-                            batch_size=ev["batch_size"],
-                            num_target_block_errors=ev["num_target_block_errors"],
-                            max_mc_iter=max_mc_iter, verbose=True, **extra)
+        with torch.no_grad():
+            ber, bler = sim_ber(model, ebno_t,
+                                batch_size=ev["batch_size"],
+                                num_target_block_errors=ev["num_target_block_errors"],
+                                max_mc_iter=max_mc_iter, verbose=True, **extra)
         results[method] = {"ber": ber.cpu().numpy(), "bler": bler.cpu().numpy()}
         print(f"{method}: {time.time() - t0:.0f} s")
 

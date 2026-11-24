@@ -4,7 +4,8 @@ Baselines implemented here:
     - "perfect-csi": receiver knows the true channel (upper bound)
     - "lmmse":       LMMSE channel estimation (uses channel covariance statistics)
     - "ls":          LS estimation at pilots + linear interpolation
-All baselines use LMMSE equalization + APP demapping + 5G LDPC decoding.
+    - "neural-est":  LS estimate refined by a CNN (src/models.py)
+All methods use LMMSE equalization + APP demapping + 5G LDPC decoding.
 """
 import numpy as np
 import torch
@@ -38,7 +39,7 @@ DEFAULTS = {
     "coderate": 0.5,
 }
 
-BASELINES = ("perfect-csi", "lmmse", "ls")
+METHODS = ("perfect-csi", "lmmse", "ls", "neural-est")
 
 
 class LinkSetup:
@@ -110,14 +111,15 @@ def estimate_covariances(setup, num_it=50, batch_size=256):
 class E2ESystem(Block):
     """End-to-end link: bits -> LDPC -> QAM -> OFDM grid -> CDL -> receiver -> bits.
 
-    method: one of BASELINES. `cov` = (R_f, R_t, R_s) is required for "lmmse".
+    method: one of METHODS. `cov` = (R_f, R_t, R_s) is required for "lmmse",
+    `neural_est` (a trained NeuralChannelEstimator) for "neural-est".
     forward(batch_size, ebno_db) returns (b, b_hat) for BER/BLER computation.
     """
 
-    def __init__(self, setup, method, cov=None):
+    def __init__(self, setup, method, cov=None, neural_est=None):
         super().__init__()
-        if method not in BASELINES:
-            raise ValueError(f"method must be one of {BASELINES}")
+        if method not in METHODS:
+            raise ValueError(f"method must be one of {METHODS}")
         c = setup.cfg
         self.method = method
         self.k = setup.k
@@ -137,8 +139,12 @@ class E2ESystem(Block):
         # Receiver
         if method == "perfect-csi":
             self.remove_nulled = RemoveNulledSubcarriers(setup.rg)
-        elif method == "ls":
+        elif method in ("ls", "neural-est"):
             self.estimator = LSChannelEstimator(setup.rg, interpolation_type="lin")
+            if method == "neural-est":
+                if neural_est is None:
+                    raise ValueError("neural-est needs a trained NeuralChannelEstimator")
+                self.neural_est = neural_est
         else:  # lmmse
             if cov is None:
                 raise ValueError("LMMSE estimation needs covariance matrices")
@@ -171,6 +177,10 @@ class E2ESystem(Block):
             h_hat, err_var = self.remove_nulled(h), 0.0
         else:
             h_hat, err_var = self.estimator(y, no)
+            if self.method == "neural-est":
+                # CNN refinement of LS. err_var of LS is kept: a conservative
+                # (upper-bound) error variance for the LMMSE equalizer.
+                h_hat = self.neural_est(h_hat, no)
 
         # Equalization -> soft demapping (LLRs) -> decoding
         x_hat, no_eff = self.equalizer(y, h_hat, err_var, no)
