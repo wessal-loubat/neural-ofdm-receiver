@@ -5,7 +5,11 @@ Baselines implemented here:
     - "lmmse":       LMMSE channel estimation (uses channel covariance statistics)
     - "ls":          LS estimation at pilots + linear interpolation
     - "neural-est":  LS estimate refined by a CNN (src/models.py)
-All methods use LMMSE equalization + APP demapping + 5G LDPC decoding.
+    - "neural-rx":   CNN receiver: received grid -> LLRs (src/models.py)
+All non-neural-rx methods use LMMSE equalization + APP demapping.
+All methods use the same transmitter, channel and 5G LDPC decoder.
+
+Run `python -m src.system` for a quick end-to-end shape check of every method.
 """
 import numpy as np
 import torch
@@ -16,7 +20,7 @@ from sionna.phy.channel import OFDMChannel, GenerateOFDMChannel
 from sionna.phy.mimo import StreamManagement
 from sionna.phy.ofdm import (ResourceGrid, ResourceGridMapper, LSChannelEstimator,
                              LMMSEChannelEstimator, LMMSEEqualizer,
-                             RemoveNulledSubcarriers)
+                             RemoveNulledSubcarriers, ResourceGridDemapper)
 from sionna.phy.utils import ebnodb2no, expand_to_rank
 from sionna.phy.fec.ldpc import LDPC5GEncoder, LDPC5GDecoder
 from sionna.phy.mapping import Mapper, Demapper, BinarySource
@@ -39,7 +43,7 @@ DEFAULTS = {
     "coderate": 0.5,
 }
 
-METHODS = ("perfect-csi", "lmmse", "ls", "neural-est")
+METHODS = ("perfect-csi", "lmmse", "ls", "neural-est", "neural-rx")
 
 
 class LinkSetup:
@@ -112,11 +116,12 @@ class E2ESystem(Block):
     """End-to-end link: bits -> LDPC -> QAM -> OFDM grid -> CDL -> receiver -> bits.
 
     method: one of METHODS. `cov` = (R_f, R_t, R_s) is required for "lmmse",
-    `neural_est` (a trained NeuralChannelEstimator) for "neural-est".
+    `neural_est` (a trained NeuralChannelEstimator) for "neural-est",
+    `neural_rx` (a trained NeuralReceiver) for "neural-rx".
     forward(batch_size, ebno_db) returns (b, b_hat) for BER/BLER computation.
     """
 
-    def __init__(self, setup, method, cov=None, neural_est=None):
+    def __init__(self, setup, method, cov=None, neural_est=None, neural_rx=None):
         super().__init__()
         if method not in METHODS:
             raise ValueError(f"method must be one of {METHODS}")
@@ -145,6 +150,12 @@ class E2ESystem(Block):
                 if neural_est is None:
                     raise ValueError("neural-est needs a trained NeuralChannelEstimator")
                 self.neural_est = neural_est
+        elif method == "neural-rx":
+            if neural_rx is None:
+                raise ValueError("neural-rx needs a trained NeuralReceiver")
+            self.neural_rx = neural_rx
+            # keeps only the LLRs of data resource elements (drops pilots)
+            self.rg_demapper = ResourceGridDemapper(setup.rg, setup.sm)
         else:  # lmmse
             if cov is None:
                 raise ValueError("LMMSE estimation needs covariance matrices")
@@ -172,6 +183,12 @@ class E2ESystem(Block):
         # Channel (+ AWGN)
         y, h = self.channel(x_rg, expand_to_rank(no, x_rg.ndim))
 
+        if self.method == "neural-rx":
+            # One CNN replaces estimation + equalization + demapping
+            llr = self.neural_rx(y, no)                      # [B,1,1,T,F,nb]
+            llr = self.rg_demapper(llr).reshape(batch_size, 1, 1, -1)
+            return b, self.decoder(llr)
+
         # Channel estimation
         if self.method == "perfect-csi":
             h_hat, err_var = self.remove_nulled(h), 0.0
@@ -187,3 +204,18 @@ class E2ESystem(Block):
         llr = self.demapper(x_hat, expand_to_rank(no_eff, x_hat.ndim))
         b_hat = self.decoder(llr)
         return b, b_hat
+
+
+if __name__ == "__main__":
+    # Smoke test: one small batch through every method (untrained networks)
+    from src.models import NeuralChannelEstimator, NeuralReceiver
+    setup = LinkSetup()
+    dev = sionna.phy.config.device
+    cov = estimate_covariances(setup, num_it=2, batch_size=16)
+    nets = {"neural_est": NeuralChannelEstimator().to(dev),
+            "neural_rx": NeuralReceiver().to(dev)}
+    with torch.no_grad():
+        for m in METHODS:
+            b, b_hat = E2ESystem(setup, m, cov, **nets)(4, 5.0)
+            assert b.shape == b_hat.shape == (4, 1, 1, setup.k), (m, b_hat.shape)
+            print(f"OK {m:12s} b_hat shape {tuple(b_hat.shape)}")

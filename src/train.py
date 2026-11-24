@@ -1,7 +1,11 @@
-"""Train the neural channel estimator (supervised: MSE to the true channel).
+"""Train a neural model of the project.
+
+    train.target = "neural-est": NeuralChannelEstimator, MSE to the true channel
+    train.target = "neural-rx":  NeuralReceiver, binary cross-entropy on coded bits
 
 Usage:
     python -m src.train --config configs/e1_neural_est.yaml
+    python -m src.train --config configs/e1_neural_rx.yaml
 Saves the weights (path in the config) and a training log CSV in results/.
 """
 import argparse
@@ -10,23 +14,24 @@ import os
 import time
 
 import torch
+import torch.nn.functional as F
 import yaml
 import sionna.phy
 from sionna.phy.channel import OFDMChannel
 from sionna.phy.mapping import Mapper, BinarySource
-from sionna.phy.ofdm import (ResourceGridMapper, LSChannelEstimator,
-                             RemoveNulledSubcarriers)
+from sionna.phy.ofdm import (ResourceGridMapper, ResourceGridDemapper,
+                             LSChannelEstimator, RemoveNulledSubcarriers)
 from sionna.phy.utils import ebnodb2no, expand_to_rank
 
 from src.system import LinkSetup
-from src.models import NeuralChannelEstimator, count_parameters
+from src.models import NeuralChannelEstimator, NeuralReceiver, count_parameters
 
 
-class EstimationDataGenerator:
-    """Generates (LS estimate, true channel, N0) triplets on the fly.
+class LinkDataGenerator:
+    """Generates training examples on the fly (a new channel every slot).
 
-    No channel coding is needed here: the estimator only sees pilots and
-    random 16-QAM data, so uncoded random bits are enough.
+    No LDPC coding is needed for training: the networks only see coded bits,
+    so random bits are statistically identical to LDPC codewords.
     """
 
     def __init__(self, setup):
@@ -45,16 +50,32 @@ class EstimationDataGenerator:
     @torch.no_grad()
     def __call__(self, batch_size, ebno_db):
         no = ebnodb2no(ebno_db, self.num_bits_per_symbol, self.coderate)
-        c = self.source([batch_size, 1, 1, self.n])
+        c = self.source([batch_size, 1, 1, self.n])          # coded bits
         x_rg = self.rg_mapper(self.mapper(c))
         y, h = self.channel(x_rg, expand_to_rank(no, x_rg.ndim))
         h_ls, _ = self.ls(y, no)
-        return h_ls, self.remove_nulled(h), no
+        return {"c": c, "y": y, "h": self.remove_nulled(h), "h_ls": h_ls, "no": no}
 
 
 def mse(a, b):
     d = a - b
     return (d.real ** 2 + d.imag ** 2).mean()
+
+
+def build_model(cfg, setup, target):
+    """Returns (model, config section) for the training target."""
+    if target == "neural-est":
+        sec = cfg["neural_est"]
+        model = NeuralChannelEstimator(num_rx_ant=setup.cfg["num_rx_ant"],
+                                       **sec["model"])
+    elif target == "neural-rx":
+        sec = cfg["neural_rx"]
+        model = NeuralReceiver(num_rx_ant=setup.cfg["num_rx_ant"],
+                               num_bits_per_symbol=setup.cfg["num_bits_per_symbol"],
+                               **sec["model"])
+    else:
+        raise ValueError(f"Unknown train.target: {target}")
+    return model, sec
 
 
 def main():
@@ -71,11 +92,14 @@ def main():
 
     setup = LinkSetup(**cfg["link"])
     tr = cfg["train"]
-    gen = EstimationDataGenerator(setup)
-    model = NeuralChannelEstimator(num_rx_ant=setup.cfg["num_rx_ant"],
-                                   **cfg["neural_est"]["model"]).to(dev)
+    target = tr.get("target", "neural-est")
+    gen = LinkDataGenerator(setup)
+    model, sec = build_model(cfg, setup, target)
+    model = model.to(dev)
+    rg_demapper = ResourceGridDemapper(setup.rg, setup.sm)
     opt = torch.optim.Adam(model.parameters(), lr=tr["lr"])
-    print(f"Device: {dev} | {count_parameters(model):,} trainable parameters")
+    print(f"Device: {dev} | target {target} | "
+          f"{count_parameters(model):,} trainable parameters")
 
     log = []
     t0 = time.time()
@@ -83,27 +107,42 @@ def main():
         # A different Eb/N0 for every example -> one model for all SNRs
         ebno_db = torch.empty(tr["batch_size"], device=dev).uniform_(
             tr["ebno_db_min"], tr["ebno_db_max"])
-        h_ls, h, no = gen(tr["batch_size"], ebno_db)
-        loss = mse(model(h_ls, no), h)
+        d = gen(tr["batch_size"], ebno_db)
+
+        if target == "neural-est":
+            loss = mse(model(d["h_ls"], d["no"]), d["h"])
+        else:
+            # LLR = logit of P(bit = 1) -> binary cross-entropy with the true bits.
+            # Minimizing it maximizes the achievable rate of the receiver (BMD rate).
+            llr = model(d["y"], d["no"])
+            llr = rg_demapper(llr).reshape(tr["batch_size"], 1, 1, -1)
+            loss = F.binary_cross_entropy_with_logits(llr, d["c"])
+
         opt.zero_grad()
         loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # avoids loss spikes
         opt.step()
 
         if it % 100 == 0 or it == 1:
-            mse_ls = mse(h_ls, h).item()
-            row = [it, loss.item(), mse_ls]
-            log.append(row)
-            print(f"it {it:5d} | MSE neural {row[1]:.4e} | MSE LS {mse_ls:.4e} "
-                  f"| {time.time() - t0:.0f} s")
+            if target == "neural-est":
+                ref = mse(d["h_ls"], d["h"]).item()
+                print(f"it {it:5d} | MSE neural {loss.item():.4e} | MSE LS {ref:.4e} "
+                      f"| {time.time() - t0:.0f} s")
+            else:
+                ref = 1.0 - loss.item() / torch.log(torch.tensor(2.0)).item()
+                print(f"it {it:5d} | BCE {loss.item():.4f} | "
+                      f"rate ~ {ref:.3f} bit/bit | {time.time() - t0:.0f} s")
+            log.append([it, loss.item(), ref])
 
-    weights = cfg["neural_est"]["weights"]
+    weights = sec["weights"]
     os.makedirs(os.path.dirname(weights), exist_ok=True)
     torch.save(model.state_dict(), weights)
     os.makedirs("results", exist_ok=True)
     log_path = os.path.join("results", cfg["name"] + "_train_log.csv")
     with open(log_path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["iteration", "mse_neural", "mse_ls"])
+        w.writerow(["iteration", "loss",
+                    "mse_ls" if target == "neural-est" else "rate_bit_per_bit"])
         w.writerows(log)
     print(f"Saved {weights} and {log_path}")
 

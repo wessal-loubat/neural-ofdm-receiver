@@ -1,7 +1,8 @@
 """Neural models for the OFDM receiver.
 
 NeuralChannelEstimator: a CNN that refines the LS channel estimate.
-(The full neural receiver will be added next, reusing ResidualBlock.)
+NeuralReceiver: a CNN that replaces channel estimation + equalization +
+                demapping and outputs one LLR per coded bit.
 
 Run `python -m src.models` for a quick shape / identity check.
 """
@@ -63,6 +64,39 @@ class NeuralChannelEstimator(nn.Module):
         return h_hat[:, None, :, None, None]                     # [B, 1, A, 1, 1, T, F]
 
 
+class NeuralReceiver(nn.Module):
+    """Fully convolutional receiver: received grid -> LLRs (per resource element).
+
+        LLR = CNN([Re(y), Im(y), log10(N0)])
+
+    Inputs
+        y:  [B, 1, A, T, F] complex, received grid (sionna OFDMChannel output)
+        no: [B] noise variance
+    Output
+        llr: [B, 1, 1, T, F, num_bits_per_symbol], LLR = ln P(b=1)/P(b=0)
+             for every resource element; pilots are dropped afterwards
+             by sionna's ResourceGridDemapper.
+    The network sees the pilots inside y, so it learns channel estimation,
+    equalization and demapping jointly, end to end.
+    """
+
+    def __init__(self, num_rx_ant=2, num_bits_per_symbol=4,
+                 num_channels=64, num_blocks=4):
+        super().__init__()
+        self.conv_in = nn.Conv2d(2 * num_rx_ant + 1, num_channels, 3, padding=1)
+        self.blocks = nn.Sequential(*[ResidualBlock(num_channels)
+                                      for _ in range(num_blocks)])
+        self.conv_out = nn.Conv2d(num_channels, num_bits_per_symbol, 3, padding=1)
+
+    def forward(self, y, no):
+        y = y[:, 0]                                              # [B, A, T, F]
+        b, _, t, f = y.shape
+        log_no = torch.log10(no.expand(b)).reshape(b, 1, 1, 1).expand(b, 1, t, f)
+        x = torch.cat([y.real, y.imag, log_no.to(y.real.dtype)], dim=1)
+        llr = self.conv_out(self.blocks(self.conv_in(x)))       # [B, nb, T, F]
+        return llr.permute(0, 2, 3, 1)[:, None, None]            # [B, 1, 1, T, F, nb]
+
+
 def count_parameters(model):
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
@@ -74,5 +108,12 @@ if __name__ == "__main__":
     h_hat = model(h_ls, no)
     assert h_hat.shape == h_ls.shape, h_hat.shape
     assert torch.allclose(h_hat, h_ls), "untrained model should return LS"
-    print(f"OK: output shape {tuple(h_hat.shape)}, "
+    print(f"OK NeuralChannelEstimator: output shape {tuple(h_hat.shape)}, "
           f"{count_parameters(model):,} trainable parameters")
+
+    rx = NeuralReceiver()
+    y = torch.randn(8, 1, 2, 14, 76, dtype=torch.complex64)
+    llr = rx(y, no)
+    assert llr.shape == (8, 1, 1, 14, 76, 4), llr.shape
+    print(f"OK NeuralReceiver: output shape {tuple(llr.shape)}, "
+          f"{count_parameters(rx):,} trainable parameters")

@@ -15,7 +15,7 @@ import sionna.phy
 from sionna.phy.utils import sim_ber
 
 from src.system import LinkSetup, E2ESystem, estimate_covariances
-from src.models import NeuralChannelEstimator
+from src.models import NeuralChannelEstimator, NeuralReceiver
 
 
 def load_or_estimate_cov(setup, cache_dir="results/cov"):
@@ -42,9 +42,21 @@ def load_neural_est(cfg, setup):
     return model.to(dev).eval()
 
 
+def load_neural_rx(cfg, setup):
+    """Rebuild the trained neural receiver from the weights file."""
+    dev = sionna.phy.config.device
+    nr = cfg["neural_rx"]
+    model = NeuralReceiver(num_rx_ant=setup.cfg["num_rx_ant"],
+                           num_bits_per_symbol=setup.cfg["num_bits_per_symbol"],
+                           **nr["model"])
+    model.load_state_dict(torch.load(nr["weights"], map_location=dev))
+    return model.to(dev).eval()
+
+
 # (better, worse) pairs that must hold, up to Monte-Carlo noise
 EXPECTED_ORDER = [("perfect-csi", "lmmse"), ("lmmse", "ls"),
-                  ("perfect-csi", "neural-est"), ("neural-est", "ls")]
+                  ("perfect-csi", "neural-est"), ("neural-est", "ls"),
+                  ("perfect-csi", "neural-rx"), ("neural-rx", "ls")]
 
 
 def sanity_check(ebno, results):
@@ -86,11 +98,12 @@ def main():
 
     cov = load_or_estimate_cov(setup) if "lmmse" in cfg["methods"] else None
     neural_est = load_neural_est(cfg, setup) if "neural-est" in cfg["methods"] else None
+    neural_rx = load_neural_rx(cfg, setup) if "neural-rx" in cfg["methods"] else None
 
     results = {}
     for method in cfg["methods"]:
         print(f"\n=== {method} ===")
-        model = E2ESystem(setup, method, cov, neural_est)
+        model = E2ESystem(setup, method, cov, neural_est, neural_rx)
         t0 = time.time()
         with torch.no_grad():
             ber, bler = sim_ber(model, ebno_t,
