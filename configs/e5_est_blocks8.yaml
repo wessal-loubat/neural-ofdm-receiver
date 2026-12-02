@@ -1,0 +1,31 @@
+# E5 ablation (network depth): neural channel estimator with 8 residual block(s)
+# Same training as e1_neural_est.yaml (4 blocks = reference point)
+name: e5_est_blocks8
+seed: 42
+methods:
+- neural-est
+link:
+  cdl_model: C
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+neural_est:
+  model:
+    num_channels: 64
+    num_blocks: 8
+  weights: results/models/neural_est_blocks8_cdlC_0mps.pt
+train:
+  num_iterations: 5000
+  batch_size: 128
+  lr: 0.001
+  ebno_db_min: -4
+  ebno_db_max: 10
+eval:
+  ebno_db_min: 0.0
+  ebno_db_max: 4.0
+  ebno_db_step: 0.25
+  batch_size: 128
+  num_target_block_errors: 100
+  max_mc_iter: 1000
+  target_bler: 0.01

@@ -21,7 +21,8 @@ from src.models import NeuralChannelEstimator, NeuralReceiver
 def load_or_estimate_cov(setup, cache_dir="results/cov"):
     """Covariances depend on channel model, speed and antennas: cache per setting."""
     c = setup.cfg
-    path = os.path.join(cache_dir, f"cov_cdl{c['cdl_model']}_{c['speed']:g}mps_"
+    chan = "umi" if c["scenario"] == "umi" else f"cdl{c['cdl_model']}"
+    path = os.path.join(cache_dir, f"cov_{chan}_{c['speed']:g}mps_"
                                    f"{c['num_rx_ant']}rx.npz")
     if os.path.exists(path):
         d = np.load(path)

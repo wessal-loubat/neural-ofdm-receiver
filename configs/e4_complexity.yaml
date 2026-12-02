@@ -1,0 +1,31 @@
+# E4 complexity: trainable parameters + inference time per slot (detect only)
+name: e4_complexity
+seed: 42
+methods:
+- perfect-csi
+- lmmse
+- ls
+- neural-est
+- neural-rx
+link:
+  cdl_model: C
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+neural_est:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_est_cdlC_0mps.pt
+neural_rx:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_rx_cdlC_0mps.pt
+complexity:
+  batch_sizes:
+  - 1
+  - 128
+  repeats: 50
+  ebno_db: 4.0

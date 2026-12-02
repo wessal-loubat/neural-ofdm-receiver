@@ -1,0 +1,35 @@
+# E3 generalization: neural models trained on CDL-C, tested on 3GPP UMi at 0 m/s
+# (random UT position every slot, path loss and shadowing off: SNR set by Eb/N0)
+name: e3_umi
+seed: 42
+methods:
+- perfect-csi
+- lmmse
+- ls
+- neural-est
+- neural-rx
+link:
+  cdl_model: C
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+  scenario: umi
+neural_est:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_est_cdlC_0mps.pt
+neural_rx:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_rx_cdlC_0mps.pt
+eval:
+  ebno_db_min: -2
+  ebno_db_max: 10
+  ebno_db_step: 0.5
+  batch_size: 128
+  num_target_block_errors: 100
+  max_mc_iter: 1000
+  target_bler: 0.001

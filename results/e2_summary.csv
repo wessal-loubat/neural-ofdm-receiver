@@ -1,4 +1,4 @@
-method,ebno_db_at_bler_0.1_0mps,ebno_db_at_bler_0.1_10mps,ebno_db_at_bler_0.1_30mps
+method,ebno_db_at_bler_0.1_0,ebno_db_at_bler_0.1_10,ebno_db_at_bler_0.1_30
 perfect-csi,0.58,0.57,0.58
 lmmse,0.64,0.63,0.97
 ls,3.79,3.75,3.74

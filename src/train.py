@@ -39,6 +39,7 @@ class LinkDataGenerator:
 
     def __init__(self, setup):
         c = setup.cfg
+        self.setup = setup
         self.n = setup.n
         self.num_bits_per_symbol = c["num_bits_per_symbol"]
         self.coderate = c["coderate"]
@@ -55,6 +56,7 @@ class LinkDataGenerator:
         no = ebnodb2no(ebno_db, self.num_bits_per_symbol, self.coderate)
         c = self.source([batch_size, 1, 1, self.n])          # coded bits
         x_rg = self.rg_mapper(self.mapper(c))
+        self.setup.new_topology(batch_size)                  # UMi only
         y, h = self.channel(x_rg, expand_to_rank(no, x_rg.ndim))
         h_ls, _ = self.ls(y, no)
         return {"c": c, "y": y, "h": self.remove_nulled(h), "h_ls": h_ls, "no": no}
