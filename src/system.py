@@ -96,6 +96,7 @@ class LinkSetup:
                                      enable_pathloss=False, enable_shadow_fading=False)
         else:
             raise ValueError("scenario must be 'cdl' or 'umi'")
+        self._topology_batch_size = None
 
     def new_topology(self, batch_size):
         """UMi only: draw a new random UT position for every slot of the batch."""
@@ -104,7 +105,12 @@ class LinkSetup:
         v = self.cfg["speed"]
         topology = gen_single_sector_topology(batch_size, 1, "umi",
                                               min_ut_velocity=v, max_ut_velocity=v)
+        # Sionna fixes the batch size at the first set_topology(): reset it when the
+        # batch size changes (e.g. covariance estimation -> evaluation)
+        if self._topology_batch_size not in (None, batch_size):
+            self.channel_model.reset_topology()
         self.channel_model.set_topology(*topology)
+        self._topology_batch_size = batch_size
 
 
 @torch.no_grad()
