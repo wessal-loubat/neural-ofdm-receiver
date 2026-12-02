@@ -1,0 +1,28 @@
+name: e2_speed30_confirm
+seed: 7
+methods:
+- lmmse
+- neural-est
+link:
+  cdl_model: C
+  speed: 30.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+neural_rx:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_rx_cdlC_0mps.pt
+eval:
+  ebno_db_min: 2.0
+  ebno_db_max: 3.0
+  ebno_db_step: 0.25
+  batch_size: 256
+  num_target_block_errors: 100
+  max_mc_iter: 1500
+neural_est:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_est_cdlC_0mps.pt

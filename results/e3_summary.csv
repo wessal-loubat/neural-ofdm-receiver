@@ -1,0 +1,11 @@
+channel,method,ebno_at_bler_0.1_dB,min_bler,low_conf_points
+CDL-D,Perfect CSI,0.61,5.46875e-05,0
+CDL-D,LMMSE,0.64,0.000171875,0
+CDL-D,LS,3.8,0.0005625,0
+CDL-D,Neural estimator,1.43,0.0008421158,0
+CDL-D,Neural receiver,3.85,0.007045201,0
+UMi,Perfect CSI,1.33,0.0005,0
+UMi,LMMSE,1.7,0.00097901,0
+UMi,LS,4.51,0.0004609375,0
+UMi,Neural estimator,5.92,0.05078125,0
+UMi,Neural receiver,,0.5703125,0

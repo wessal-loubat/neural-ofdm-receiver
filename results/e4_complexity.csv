@@ -1,0 +1,11 @@
+method,trainable_params,batch_size,ms_per_batch,ms_per_slot
+perfect-csi,0,1,2.4336,2.43358
+perfect-csi,0,128,9.1228,0.07127
+lmmse,0,1,45.8122,45.81225
+lmmse,0,128,162.9052,1.27270
+ls,0,1,4.4050,4.40501
+ls,0,128,8.0282,0.06272
+neural-est,300676,1,5.5373,5.53731
+neural-est,300676,128,39.5645,0.30910
+neural-rx,300676,1,1.4182,1.41825
+neural-rx,300676,128,31.4317,0.24556
