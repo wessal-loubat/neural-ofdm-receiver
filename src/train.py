@@ -10,6 +10,7 @@ Saves the weights (path in the config) and a training log CSV in results/.
 --ckpt: checkpoint file saved every `train.ckpt_every` iterations; if it exists,
 training resumes from it (useful when a Colab session drops). Put it on
 Google Drive so it survives the end of the session.
+train.channels: optional list of channels to mix during training (see main).
 """
 import argparse
 import csv
@@ -96,10 +97,17 @@ def main():
     torch.manual_seed(seed)
     dev = sionna.phy.config.device
 
-    setup = LinkSetup(**cfg["link"])
     tr = cfg["train"]
     target = tr.get("target", "neural-est")
-    gen = LinkDataGenerator(setup)
+    # train.channels (optional): list of overrides of the link section, e.g.
+    # [{cdl_model: C}, {cdl_model: D}, {scenario: umi}]. A channel is drawn at
+    # random for every batch -> one model trained on a mix of channels.
+    channels = tr.get("channels") or [{}]
+    setups = [LinkSetup(**{**cfg["link"], **ch}) for ch in channels]
+    gens = [LinkDataGenerator(s) for s in setups]
+    setup = setups[0]                       # same grid and link for all channels
+    names = [", ".join(f"{k}={v}" for k, v in ch.items()) or "link" for ch in channels]
+    print("Training channels: " + " | ".join(names))
     model, sec = build_model(cfg, setup, target)
     model = model.to(dev)
     rg_demapper = ResourceGridDemapper(setup.rg, setup.sm)
@@ -127,6 +135,7 @@ def main():
         # A different Eb/N0 for every example -> one model for all SNRs
         ebno_db = torch.empty(tr["batch_size"], device=dev).uniform_(
             tr["ebno_db_min"], tr["ebno_db_max"])
+        gen = gens[torch.randint(len(gens), (1,)).item()]    # random channel per batch
         d = gen(tr["batch_size"], ebno_db)
 
         if target == "neural-est":

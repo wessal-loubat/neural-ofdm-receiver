@@ -1,0 +1,31 @@
+# E3b: neural models trained on the channel MIX (CDL-C, CDL-D, UMi), tested on CDL-D (LOS) at 0 m/s
+# Compare with e1 / e3_* (models trained on CDL-C only); baselines are unchanged.
+name: e3b_cdlD
+seed: 42
+methods:
+- neural-est
+- neural-rx
+link:
+  cdl_model: D
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+neural_est:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_est_mixed_0mps.pt
+neural_rx:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_rx_mixed_0mps.pt
+eval:
+  ebno_db_min: -2
+  ebno_db_max: 10
+  ebno_db_step: 0.5
+  batch_size: 128
+  num_target_block_errors: 100
+  max_mc_iter: 1000
+  target_bler: 0.001
