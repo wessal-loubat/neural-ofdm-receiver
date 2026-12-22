@@ -1,0 +1,29 @@
+# E3b ablation: full neural receiver trained on a MIX of channels
+# (CDL-C, CDL-D, UMi): every batch holds all three channels (mix: per-example)
+name: e3b_train_rx_pe
+seed: 42
+link:
+  cdl_model: C
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+neural_rx:
+  model:
+    num_channels: 64
+    num_blocks: 4
+  weights: results/models/neural_rx_mixed_pe_0mps.pt
+train:
+  target: neural-rx
+  num_iterations: 20000
+  batch_size: 128
+  lr: 1.0e-3
+  lr_schedule: cosine
+  ckpt_every: 500
+  mix: per-example
+  ebno_db_min: -2
+  ebno_db_max: 8
+  channels:
+  - {cdl_model: C}
+  - {cdl_model: D}
+  - {scenario: umi}

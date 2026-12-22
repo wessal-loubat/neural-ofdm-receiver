@@ -11,6 +11,8 @@ Saves the weights (path in the config) and a training log CSV in results/.
 training resumes from it (useful when a Colab session drops). Put it on
 Google Drive so it survives the end of the session.
 train.channels: optional list of channels to mix during training (see main).
+train.mix: "per-batch" (default: one random channel per batch) or "per-example"
+(every batch holds all channels).
 """
 import argparse
 import csv
@@ -107,7 +109,8 @@ def main():
     gens = [LinkDataGenerator(s) for s in setups]
     setup = setups[0]                       # same grid and link for all channels
     names = [", ".join(f"{k}={v}" for k, v in ch.items()) or "link" for ch in channels]
-    print("Training channels: " + " | ".join(names))
+    print("Training channels: " + " | ".join(names)
+          + f" | mix: {tr.get('mix', 'per-batch')}")
     model, sec = build_model(cfg, setup, target)
     model = model.to(dev)
     rg_demapper = ResourceGridDemapper(setup.rg, setup.sm)
@@ -135,8 +138,16 @@ def main():
         # A different Eb/N0 for every example -> one model for all SNRs
         ebno_db = torch.empty(tr["batch_size"], device=dev).uniform_(
             tr["ebno_db_min"], tr["ebno_db_max"])
-        gen = gens[torch.randint(len(gens), (1,)).item()]    # random channel per batch
-        d = gen(tr["batch_size"], ebno_db)
+        if tr.get("mix") == "per-example" and len(gens) > 1:
+            # Every batch holds all channels (about 1/3 each): one gradient step
+            # sees the whole mix instead of alternating between channels.
+            sizes = [len(i) for i in torch.tensor_split(torch.arange(tr["batch_size"]),
+                                                       len(gens))]
+            parts = [g(s, e) for g, s, e in zip(gens, sizes, torch.split(ebno_db, sizes))]
+            d = {k: torch.cat([q[k] for q in parts]) for k in parts[0]}
+        else:
+            gen = gens[torch.randint(len(gens), (1,)).item()]  # random channel per batch
+            d = gen(tr["batch_size"], ebno_db)
 
         if target == "neural-est":
             loss = mse(model(d["h_ls"], d["no"]), d["h"])
