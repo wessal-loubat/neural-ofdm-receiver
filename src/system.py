@@ -33,6 +33,10 @@ DEFAULTS = {
     "delay_spread": 100e-9,          # s (CDL only)
     "cdl_model": "C",                # CDL only
     "speed": 0.0,                    # m/s (UT speed -> Doppler)
+    "umi_los": None,                 # UMi only: None = 3GPP LOS probability,
+                                     # True/False = force outdoor UTs in LOS/NLOS
+    "umi_indoor_prob": None,         # UMi only: None = 3GPP default, 0 = all outdoor,
+                                     # 1 = all indoor (outdoor-to-indoor channel)
     # OFDM grid (one 5G NR slot)
     "subcarrier_spacing": 30e3,      # Hz
     "fft_size": 76,                  # subcarriers
@@ -103,13 +107,15 @@ class LinkSetup:
         if self.cfg["scenario"] != "umi":
             return
         v = self.cfg["speed"]
+        kw = ({} if self.cfg["umi_indoor_prob"] is None
+              else {"indoor_probability": self.cfg["umi_indoor_prob"]})
         topology = gen_single_sector_topology(batch_size, 1, "umi",
-                                              min_ut_velocity=v, max_ut_velocity=v)
+                                              min_ut_velocity=v, max_ut_velocity=v, **kw)
         # Sionna fixes the batch size at the first set_topology(): reset it when the
         # batch size changes (e.g. covariance estimation -> evaluation)
         if self._topology_batch_size not in (None, batch_size):
             self.channel_model.reset_topology()
-        self.channel_model.set_topology(*topology)
+        self.channel_model.set_topology(*topology, los=self.cfg["umi_los"])
         self._topology_batch_size = batch_size
 
 

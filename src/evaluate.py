@@ -21,7 +21,14 @@ from src.models import NeuralChannelEstimator, NeuralReceiver
 def load_or_estimate_cov(setup, cache_dir="results/cov"):
     """Covariances depend on channel model, speed and antennas: cache per setting."""
     c = setup.cfg
-    chan = "umi" if c["scenario"] == "umi" else f"cdl{c['cdl_model']}"
+    if c["scenario"] == "umi":
+        chan = "umi"
+        if c["umi_indoor_prob"] is not None:
+            chan += f"_in{c['umi_indoor_prob']:g}"
+        if c["umi_los"] is not None:
+            chan += "_los" if c["umi_los"] else "_nlos"
+    else:
+        chan = f"cdl{c['cdl_model']}"
     path = os.path.join(cache_dir, f"cov_{chan}_{c['speed']:g}mps_"
                                    f"{c['num_rx_ant']}rx.npz")
     if os.path.exists(path):
@@ -32,6 +39,19 @@ def load_or_estimate_cov(setup, cache_dir="results/cov"):
     os.makedirs(cache_dir, exist_ok=True)
     np.savez(path, r_f=r_f, r_t=r_t, r_s=r_s)
     return r_f, r_t, r_s
+
+
+def lmmse_covariances(cfg, setup):
+    """Covariances given to LMMSE. Default: those of the test channel (genie prior).
+    `cov_from` (list of link overrides): average covariances of other channels, i.e.
+    an LMMSE that only knows the statistics of the channels it was designed for."""
+    sources = cfg.get("cov_from")
+    if not sources:
+        print("LMMSE covariances: test channel (genie)")
+        return load_or_estimate_cov(setup)
+    covs = [load_or_estimate_cov(LinkSetup(**{**cfg["link"], **o})) for o in sources]
+    print(f"LMMSE covariances: average of {sources}")
+    return tuple(sum(m) / len(m) for m in zip(*covs))
 
 
 def load_neural_est(cfg, setup):
@@ -117,7 +137,7 @@ def main():
     extra = {"target_bler": ev["target_bler"]} if "target_bler" in ev else {}
     print(f"n = {setup.n} coded bits, k = {setup.k} info bits per slot")
 
-    cov = load_or_estimate_cov(setup) if "lmmse" in cfg["methods"] else None
+    cov = lmmse_covariances(cfg, setup) if "lmmse" in cfg["methods"] else None
     neural_est = load_neural_est(cfg, setup) if "neural-est" in cfg["methods"] else None
     neural_rx = load_neural_rx(cfg, setup) if "neural-rx" in cfg["methods"] else None
 

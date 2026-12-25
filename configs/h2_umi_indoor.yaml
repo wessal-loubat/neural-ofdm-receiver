@@ -1,0 +1,27 @@
+# H2: UMi split by propagation condition. All UTs indoor (outdoor-to-indoor).
+# Networks trained on the channel mix (E3b); LMMSE uses the covariances of this condition.
+name: h2_umi_indoor
+seed: 42
+methods: [perfect-csi, lmmse, ls, neural-est, neural-rx]
+link:
+  cdl_model: C
+  scenario: umi
+  umi_indoor_prob: 1.0
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+neural_est:
+  model: {num_channels: 64, num_blocks: 4}
+  weights: results/models/neural_est_mixed_0mps.pt
+neural_rx:
+  model: {num_channels: 64, num_blocks: 4}
+  weights: results/models/neural_rx_mixed_pe_0mps.pt
+eval:
+  ebno_db_min: -2
+  ebno_db_max: 10
+  ebno_db_step: 0.5
+  batch_size: 128
+  num_target_block_errors: 100
+  max_mc_iter: 400
+  target_bler: 0.001

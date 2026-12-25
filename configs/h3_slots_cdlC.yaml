@@ -1,0 +1,21 @@
+# H3: which slots make the neural receiver fail on CDL-C (error floor near 1e-2)?
+# All receivers see the same slots. Networks trained on CDL-C only (E1).
+name: h3_slots_cdlC
+seed: 42
+methods: [perfect-csi, lmmse, neural-est, neural-rx]
+link:
+  cdl_model: C
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+neural_est:
+  model: {num_channels: 64, num_blocks: 4}
+  weights: results/models/neural_est_cdlC_0mps.pt
+neural_rx:
+  model: {num_channels: 64, num_blocks: 4}
+  weights: results/models/neural_rx_cdlC_0mps.pt
+analysis:
+  ebno_db: [3.0, 4.5]      # error-floor region of the neural receiver
+  batch_size: 128
+  num_batches: 150         # 19,200 slots per Eb/N0

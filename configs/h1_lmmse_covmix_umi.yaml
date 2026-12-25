@@ -1,0 +1,24 @@
+# H1: LMMSE without the genie prior. Average covariances of the training mix, tested on UMi.
+name: h1_lmmse_covmix_umi
+seed: 42
+methods: [lmmse]
+reference_csv: [results/e3_umi_ls.csv, results/e3_umi_perfect-csi.csv]
+link:
+  cdl_model: C
+  scenario: umi
+  speed: 0.0
+  num_rx_ant: 2
+  num_bits_per_symbol: 4
+  coderate: 0.5
+cov_from:
+- {scenario: cdl, cdl_model: C}
+- {scenario: cdl, cdl_model: D}
+- {scenario: umi}
+eval:
+  ebno_db_min: -2
+  ebno_db_max: 10
+  ebno_db_step: 0.5
+  batch_size: 128
+  num_target_block_errors: 100
+  max_mc_iter: 400
+  target_bler: 0.001
